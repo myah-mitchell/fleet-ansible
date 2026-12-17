@@ -223,3 +223,9 @@ Most roles configure a Debian-based host and run from `provision.yml`. Four belo
 | `nixos` | Writes a host's NixOS data, installs and deploys NixOS, and logs in to a host for the `dotfiles` role |
 | `stacks` | Works out which stacks a host runs |
 | `komodo_stacks` | Writes a host's Komodo sync file, and deploys its Stacks |
+
+## License
+
+Copyright (C) 2026 Myah Mitchell. Licensed under the [GNU Affero General Public License v3.0 or later](LICENSE). You can use, modify, and share this code, but any modified version you distribute or offer over a network must be released under the same license with this notice kept.
+
+The audit rules in `roles/auditd/files/rules/` come from [linux-audit/audit-userspace](https://github.com/linux-audit/audit-userspace/tree/master/rules) and keep their original license.
