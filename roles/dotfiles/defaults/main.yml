@@ -20,7 +20,7 @@ dotfiles_presets:
 # The base preset then installs dfutil's own pinned version into ~/.local/bin,
 # and every later run uses that copy.
 dfutil_repo: "{{ github_user }}/dfutil"
-dfutil_bootstrap_version: "v0.0.2"
+dfutil_bootstrap_version: "v0.0.3"
 
 # A first install looks up about 50 GitHub releases, and unauthenticated API
 # calls are capped at 60 an hour per address. Set GITHUB_TOKEN in the control
