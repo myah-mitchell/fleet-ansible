@@ -99,7 +99,51 @@ ansible-playbook -i hosts.yml provision.yml \
 
 On later runs, drop `-u root` and the password options. The `users` role has created the `ansible` account and installed your `ansible_ssh_public_keys` on it, so Ansible connects as that account with its key.
 
-`provision.yml` never runs against a NixOS VM. Those are built by `site.yml`.
+`provision.yml` never runs against a NixOS VM. Those are built by `site.yml`, and `provision.yml` stops at a host with `NIXOS: true` or one that is not Debian-based.
+
+## A quick Ubuntu VM with Docker
+
+For a VM outside the NixOS fleet, the `pve` role can build an Ubuntu cloud-init template on a Proxmox VE host. A clone of it provisions itself on its first boot: it clones this repo and runs `provision.yml` on itself as the `ubuntu_docker` host in [hosts.yml](hosts.yml), which installs Docker. The template is off by default, and `site.yml` never touches it or its clones.
+
+### Set up the template
+
+1. On the Proxmox VE host in your private repo's `hosts.yml`, set `pve_ubuntu_template: true`, and `pve_template_storage` when its VM disks are not on `local-zfs`. The other `pve_template_*` settings, such as the VLAN and disk sizes, are in [roles/pve/defaults/main.yml](roles/pve/defaults/main.yml).
+2. Build the template:
+
+   ```bash
+   ansible-playbook -i ../fleet-private/hosts.yml provision.yml \
+     -e target=pve_host --tags pve-cloudinit
+   ```
+
+A cron job rebuilds the template every week from the current Ubuntu image.
+
+A clone never reads your private repo. Step 2 copies the names and domain, SSH public keys, client account name, dotfiles variables, CA certificates and Komodo Core address and key from it into the cloud-init file. Run step 2 again after changing any of them, so that new clones get the change.
+
+A clone skips the dotfiles unless you set `github_public_read_token`, because GitHub allows only 60 API calls an hour without a token and the dotfiles take about 50. Every clone gets a copy of the token, so [create a fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to public repositories only and no permissions. Set it in your private repo's `group_vars/all/secrets.sops.yaml`. When it expires, replace it and run step 2 again, or new clones fail to install the dotfiles.
+
+To change what a clone installs, edit the `ubuntu_docker` host in [hosts.yml](hosts.yml) and push it, since a clone reads that file from GitHub.
+
+### Create a VM
+
+On the Proxmox VE host, clone the template and start the clone. The VM's name becomes its hostname.
+
+```bash
+qm clone 2604001 <vmid> --name <vm-name> --full
+qm start <vmid>
+```
+
+Use a full clone, because a linked clone stops the weekly rebuild. The VM takes its address from DHCP unless you set one with `qm set <vmid> --ipconfig0` before the first start.
+
+Provisioning takes several minutes, and the VM reboots at the end when an upgraded package needs it. Log in as the `ansible` account, the only one with sudo and no password, to check that it worked:
+
+```bash
+sudo cloud-init status --long
+sudo less /var/log/cloud-init-output.log
+```
+
+If the run failed before the `ssh` role, that account may not work yet. Log in as `root` with an admin key instead.
+
+The VM's volumes are on its OS disk and go when the VM does. To keep them on a disk of their own, see `docker_persist_disk` in [roles/docker/defaults/main.yml](roles/docker/defaults/main.yml).
 
 ## From nothing to running stacks: site.yml
 

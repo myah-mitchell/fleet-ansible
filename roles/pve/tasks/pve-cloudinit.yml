@@ -1,0 +1,128 @@
+---
+# Builds the Ubuntu cloud-init template, whose clones provision themselves with
+# provision.yml on first boot. The vendor snippet goes on every node, since a
+# clone reads it from the `local` storage of whichever node it starts on. The
+# template is built on one node per cluster: the first PVE host in inventory
+# order with the same pve_cluster_name. A standalone server builds its own.
+- name: Check the SSH keys a clone needs are set
+  ansible.builtin.assert:
+    that:
+      - admin_ssh_public_keys | default([]) | length > 0
+      - ansible_ssh_public_keys | default([]) | length > 0
+    fail_msg: >-
+      pve_ubuntu_template needs admin_ssh_public_keys and
+      ansible_ssh_public_keys. Without them nobody could log in to a clone. Set
+      them in the private repo's group_vars/all/private.yml.
+    quiet: true
+
+- name: Check the clones' GitHub token
+  when: pve_cloudinit_github_token | length > 0
+  block:
+    - name: Ask GitHub which private repos the token can see
+      ansible.builtin.uri:
+        url: https://api.github.com/user/repos?visibility=private&per_page=1
+        headers:
+          Authorization: "Bearer {{ pve_cloudinit_github_token }}"
+        status_code: [200, 401, 403]
+      register: _pve_github_token
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      no_log: true
+
+    - name: Check the token works and only reads public repos
+      ansible.builtin.assert:
+        that:
+          - _pve_github_token.status != 401
+          - _pve_github_token.status == 403 or _pve_github_token.json | length == 0
+          - not _pve_github_token.x_oauth_scopes | default('', true)
+        fail_msg: "{{ _refused if _pve_github_token.status == 401 else _too_broad }}"
+        quiet: true
+      vars:
+        _refused: GitHub refused github_public_read_token. It may have expired.
+        _too_broad: >-
+          github_public_read_token has more access than a clone may hold. Use a
+          token with no permissions and access to public repositories only.
+
+- name: Read what the local storage may hold
+  ansible.builtin.command:
+    cmd: pvesh get /storage/local --output-format json
+  register: _pve_local_storage
+  changed_when: false
+  check_mode: false
+
+- name: Allow snippets on the local storage
+  ansible.builtin.command:
+    argv:
+      - pvesm
+      - set
+      - local
+      - --content
+      - "{{ (_pve_local_content + ['snippets']) | join(',') }}"
+  vars:
+    _pve_local_content: "{{ (_pve_local_storage.stdout | from_json).content.split(',') }}"
+  when: "'snippets' not in _pve_local_content"
+  changed_when: true
+
+- name: Create the snippets folder
+  ansible.builtin.file:
+    path: /var/lib/vz/snippets
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Every clone's cloud-init drive carries a copy, so the only secret in it is the
+# GitHub token checked above.
+- name: Install cloudinit-vendor.yml
+  ansible.builtin.template:
+    src: cloudinit-vendor.yml.j2
+    dest: /var/lib/vz/snippets/cloudinit-vendor.yml
+    owner: root
+    group: root
+    mode: '0600'
+    trim_blocks: true
+    lstrip_blocks: true
+  diff: "{{ pve_cloudinit_github_token | length == 0 }}"
+
+- name: Find this cluster's template host
+  ansible.builtin.set_fact:
+    _pve_template_host: >-
+      {%- for h in groups['all']
+            if (hostvars[h].PVE | default(false) | bool)
+            and (hostvars[h].pve_cluster_name | default(h)) == (pve_cluster_name | default(inventory_hostname)) -%}
+        {%- if loop.first %}{{ h }}{% endif -%}
+      {%- endfor -%}
+
+- name: Build the template on the cluster's template host
+  when: inventory_hostname == _pve_template_host
+  block:
+    - name: Install create-cloud-init-template.sh
+      ansible.builtin.template:
+        src: create-cloud-init-template.sh.j2
+        dest: /usr/local/bin/create-cloud-init-template.sh
+        owner: root
+        group: root
+        mode: '0550'
+        trim_blocks: true
+        lstrip_blocks: true
+      register: _pve_template_script
+
+    - name: Look for the template
+      ansible.builtin.stat:
+        path: "/etc/pve/qemu-server/{{ pve_template_vmid }}.conf"
+      register: _pve_template_conf
+
+    - name: Build the template
+      ansible.builtin.command:
+        cmd: /usr/local/bin/create-cloud-init-template.sh
+      when: _pve_template_script.changed or not _pve_template_conf.stat.exists
+      changed_when: true
+
+    - name: Rebuild the template every week, for a current image
+      ansible.builtin.cron:
+        name: Recreate Cloud-Init Template
+        minute: "0"
+        hour: "20"
+        weekday: "3"
+        job: "/usr/local/bin/create-cloud-init-template.sh > /dev/null"

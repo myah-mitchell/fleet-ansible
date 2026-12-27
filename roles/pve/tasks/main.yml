@@ -60,3 +60,14 @@
   when: PVE
   tags:
     - pve-installer-iso
+
+- name: Include Ubuntu Cloud-Init Template Tasks
+  ansible.builtin.include_tasks: pve-cloudinit.yml
+  args:
+    apply:
+      become: true
+      tags:
+        - pve-cloudinit
+  when: PVE and pve_ubuntu_template | bool
+  tags:
+    - pve-cloudinit
