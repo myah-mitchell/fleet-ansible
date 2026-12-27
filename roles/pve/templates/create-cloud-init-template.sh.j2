@@ -4,6 +4,9 @@
 # Builds the Ubuntu cloud-init template, replacing the one from the last run.
 set -euo pipefail
 
+# qm is in /usr/sbin, which cron leaves out of PATH.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 VMID={{ pve_template_vmid | quote }}
 NAME={{ ('ubuntu-server-' ~ pve_template_ubuntu_version | replace('.', '')) | quote }}
 VERSION={{ pve_template_ubuntu_version | quote }}
