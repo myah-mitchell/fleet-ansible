@@ -44,7 +44,8 @@
 
     # dfutil's own dry run. A host without a host.toml is previewed in a temporary
     # home, since init has to clone the repo first. On any other host the plan
-    # covers the checkout it has, without pulling the repo.
+    # covers the checkout and presets it has, without pulling the repo. Presets a
+    # real run would add are listed by name.
     - name: Preview the dotfiles in a check run
       when: ansible_check_mode
       check_mode: false
@@ -53,6 +54,14 @@
           ansible.builtin.stat:
             path: "{{ dotfiles_home }}/.config/dfutil/host.toml"
           register: dotfiles_preview_host_toml
+
+        # host.toml holds the private variables too, so no_log hides it.
+        - name: Read the presets this host has
+          ansible.builtin.slurp:
+            src: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+          register: dotfiles_preview_host_toml_content
+          no_log: true
+          when: dotfiles_preview_host_toml.stat.exists
 
         - name: Create a temporary home for the preview
           ansible.builtin.tempfile:
@@ -93,12 +102,16 @@
         - name: Show what a real run would change
           ansible.builtin.debug:
             msg:
+              presets: "{{ dotfiles_presets | difference(_presets) if dotfiles_preview_host_toml.stat.exists else dotfiles_presets }}"
               tools: "{{ _plan.tools | selectattr('selected') | rejectattr('action', 'in', ['keep', 'error']) | map(attribute='name') | list }}"
               dotfiles: "{{ _plan.dotfiles | rejectattr('change', 'in', ['unchanged', 'error']) | map(attribute='target') | map('replace', _home, '~') | list }}"
               problems: "{{ _plan.problems }}"
           vars:
             _plan: "{{ dotfiles_plan.stdout | from_json }}"
             _home: "{{ dotfiles_preview_dir.path | default(dotfiles_home) }}"
+            _presets: >-
+              {{ dotfiles_preview_host_toml_content.content | default('') | b64decode
+                 | regex_search('(?m)^presets = [^]]*') | default('', true) | regex_findall('"([^"]+)"') }}
 
         - name: Check that dfutil could plan everything
           ansible.builtin.assert:
@@ -139,6 +152,19 @@
               - --preset
               - "{{ dotfiles_presets | join(',') }}"
             creates: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+
+        - name: Select the presets this host is missing
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - --yes
+              - preset
+              - select
+              - "{{ item }}"
+          loop: "{{ dotfiles_presets }}"
+          register: dfutil_preset
+          changed_when: (dfutil_preset.stdout | from_json).changed
 
         # var set reports a change every time, so a value host.toml already has is left
         # out. The values are private: no_log keeps them out of the output.

@@ -10,11 +10,14 @@ dotfiles_repo_url: "https://github.com/{{ github_user }}/dotfiles.git"
 dotfiles_target_user: "{{ client_account|lower }}"
 dotfiles_home: "/home/{{ dotfiles_target_user }}"
 
-# Presets from the dotfiles repo's dfutil.toml. Read only by the first run's
-# `dfutil init`; after that the host's ~/.config/dfutil/host.toml holds them,
-# so change an existing host with `dfutil preset select` or `deselect`.
+# Presets from the dotfiles repo's dfutil.toml. Every run adds the ones a host is
+# missing, and leaves any other preset selected on the host. Taking one off this
+# list doesn't remove it from a host: run `dfutil preset deselect` there too.
+# The client's login shell is zsh.
 dotfiles_presets:
   - base
+  - zsh
+  - nvim
 
 # The dotfiles repo's private variables, saved in the host's host.toml. dfutil's
 # pre-commit hook, if installed, blocks a commit to that public repo which
