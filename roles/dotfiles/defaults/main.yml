@@ -5,7 +5,7 @@
 DOTFILES: true
 
 # {{ github_user }}/dotfiles is public, so plain HTTPS needs no deploy key.
-# dfutil clones it into ~/dotfiles on the first run and pulls it on later runs.
+# dfutil clones it into ~/.dotfiles on the first run and pulls it on later runs.
 dotfiles_repo_url: "https://github.com/{{ github_user }}/dotfiles.git"
 dotfiles_target_user: "{{ client_account|lower }}"
 dotfiles_home: "/home/{{ dotfiles_target_user }}"
@@ -16,13 +16,25 @@ dotfiles_home: "/home/{{ dotfiles_target_user }}"
 dotfiles_presets:
   - base
 
+# The dotfiles repo's private variables, saved in the host's host.toml. dfutil's
+# pre-commit hook, if installed, blocks a commit to that public repo which
+# contains one of them. An empty value is not set. The subnet is the start of
+# the internal addresses, for example "192.0.2.".
+dotfiles_private_domain: "{{ domain_name | default('') }}"
+dotfiles_private_subnet: ""
+dotfiles_private_username: "{{ dotfiles_target_user }}"
+
 # The dfutil release downloaded to bootstrap a host that has no dfutil yet.
 # The base preset then installs dfutil's own pinned version into ~/.local/bin,
 # and every later run uses that copy.
 dfutil_repo: "{{ github_user }}/dfutil"
-dfutil_bootstrap_version: "v0.0.3"
+dfutil_bootstrap_version: "v0.1.0"
 
 # A first install looks up about 50 GitHub releases, and unauthenticated API
-# calls are capped at 60 an hour per address. Set GITHUB_TOKEN in the control
-# node's environment to lift the cap; it's passed through when set.
-dotfiles_github_token: "{{ lookup('ansible.builtin.env', 'GITHUB_TOKEN') }}"
+# calls are capped at 60 an hour per address. So does every check run of a host
+# without dotfiles, since it keeps no cache. A token lifts the cap: GITHUB_TOKEN
+# in the control node's environment, or else github_public_read_token, which the
+# private repo's secrets.sops.yaml can hold.
+dotfiles_github_token: >-
+  {{ lookup('ansible.builtin.env', 'GITHUB_TOKEN')
+     or github_public_read_token | default('') }}

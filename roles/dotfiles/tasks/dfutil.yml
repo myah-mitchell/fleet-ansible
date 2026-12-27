@@ -4,77 +4,187 @@
     path: "{{ dotfiles_home }}/.local/bin/dfutil"
   register: dfutil_installed
 
-# dfutil refuses to link its own install over a file it didn't put in
-# ~/.local/bin, so the bootstrap copy goes in a temporary directory instead.
-- name: Bootstrap dfutil from its release
-  when: not dfutil_installed.stat.exists
+- name: Set up the dotfiles with dfutil
   block:
-    - name: Create a directory for the bootstrap dfutil
-      ansible.builtin.tempfile:
-        state: directory
-        suffix: dfutil
-      register: dfutil_bootstrap_dir
+    # dfutil refuses to link its own install over a file it didn't put in
+    # ~/.local/bin, so the bootstrap copy goes in a temporary directory instead.
+    # A check run downloads it too, for the preview below.
+    - name: Bootstrap dfutil from its release
+      when: not dfutil_installed.stat.exists
+      check_mode: false
+      block:
+        - name: Create a directory for the bootstrap dfutil
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: dfutil
+          register: dfutil_bootstrap_dir
 
-    - name: Download the dfutil release
-      ansible.builtin.get_url:
-        url: "{{ dfutil_release_url }}/{{ dfutil_asset }}"
-        checksum: "sha256:{{ dfutil_release_url }}/{{ dfutil_asset }}.sha256"
-        dest: "{{ dfutil_bootstrap_dir.path }}/{{ dfutil_asset }}"
-        mode: "0644"
+        - name: Download the dfutil release
+          ansible.builtin.get_url:
+            url: "{{ dfutil_release_url }}/{{ dfutil_asset }}"
+            checksum: "sha256:{{ dfutil_release_url }}/{{ dfutil_asset }}.sha256"
+            dest: "{{ dfutil_bootstrap_dir.path }}/{{ dfutil_asset }}"
+            mode: "0644"
+          vars:
+            dfutil_release_url: "https://github.com/{{ dfutil_repo }}/releases/download/{{ dfutil_bootstrap_version }}"
+
+        - name: Unpack the dfutil release
+          ansible.builtin.unarchive:
+            src: "{{ dfutil_bootstrap_dir.path }}/{{ dfutil_asset }}"
+            dest: "{{ dfutil_bootstrap_dir.path }}"
+            remote_src: true
       vars:
-        dfutil_release_url: "https://github.com/{{ dfutil_repo }}/releases/download/{{ dfutil_bootstrap_version }}"
+        dfutil_asset: "dfutil-{{ dfutil_bootstrap_version }}-{{ ansible_facts['architecture'] }}-unknown-linux-musl.tar.gz"
 
-    - name: Unpack the dfutil release
-      ansible.builtin.unarchive:
-        src: "{{ dfutil_bootstrap_dir.path }}/{{ dfutil_asset }}"
-        dest: "{{ dfutil_bootstrap_dir.path }}"
-        remote_src: true
-  vars:
-    dfutil_asset: "dfutil-{{ dfutil_bootstrap_version }}-{{ ansible_facts['architecture'] }}-unknown-linux-musl.tar.gz"
+    - name: Choose the dfutil to run
+      ansible.builtin.set_fact:
+        dfutil_bin: >-
+          {{ dfutil_installed.stat.exists
+             | ternary(dotfiles_home ~ '/.local/bin/dfutil', (dfutil_bootstrap_dir.path | default('')) ~ '/dfutil') }}
 
-- name: Choose the dfutil to run
-  ansible.builtin.set_fact:
-    dfutil_bin: >-
-      {{ dfutil_installed.stat.exists
-         | ternary(dotfiles_home ~ '/.local/bin/dfutil', (dfutil_bootstrap_dir.path | default('')) ~ '/dfutil') }}
+    # dfutil's own dry run. A host without a host.toml is previewed in a temporary
+    # home, since init has to clone the repo first. On any other host the plan
+    # covers the checkout it has, without pulling the repo.
+    - name: Preview the dotfiles in a check run
+      when: ansible_check_mode
+      check_mode: false
+      block:
+        - name: Check for this host's dfutil configuration
+          ansible.builtin.stat:
+            path: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+          register: dotfiles_preview_host_toml
 
-- name: Check for a dotfiles checkout
-  ansible.builtin.stat:
-    path: "{{ dotfiles_home }}/dotfiles/.git"
-  register: dotfiles_checkout
+        - name: Create a temporary home for the preview
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: dotfiles
+          register: dotfiles_preview_dir
+          changed_when: false
+          when: not dotfiles_preview_host_toml.stat.exists
 
-# init refuses to run twice, so it's skipped once host.toml exists. A checkout
-# left by a run that failed before writing host.toml is reused, because init
-# also refuses to clone over it.
-- name: Point dfutil at the dotfiles repo
-  ansible.builtin.command:
-    argv:
-      - "{{ dfutil_bin }}"
-      - --json
-      - init
-      - --repo
-      - "{{ dotfiles_checkout.stat.exists | ternary(dotfiles_home ~ '/dotfiles', dotfiles_repo_url) }}"
-      - --preset
-      - "{{ dotfiles_presets | join(',') }}"
-    creates: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+        - name: Point dfutil at the dotfiles repo in the temporary home
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - init
+              - --repo
+              - "{{ dotfiles_repo_url }}"
+              - --preset
+              - "{{ dotfiles_presets | join(',') }}"
+          environment:
+            HOME: "{{ dotfiles_preview_dir.path | default(dotfiles_home) }}"
+          changed_when: false
+          when: not dotfiles_preview_host_toml.stat.exists
 
-# update pulls the repo, relinks the dotfiles, and installs the tools whose
-# pins moved. On a host bootstrapped above it installs everything.
-- name: Install the tools and deploy the dotfiles
-  ansible.builtin.command:
-    argv:
-      - "{{ dfutil_bin }}"
-      - --json
-      - --yes
-      - update
-  register: dfutil_update
-  # rc is unset in check mode, and a failed run may print no JSON.
-  changed_when: >-
-    dfutil_update.rc | default(1) == 0
-    and (dfutil_update.stdout | from_json).changed
+        - name: Plan the tools and dotfiles
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - plan
+          environment:
+            HOME: "{{ dotfiles_preview_dir.path | default(dotfiles_home) }}"
+          register: dotfiles_plan
+          # 1 is a plan with errors in it, which are shown below.
+          failed_when: dotfiles_plan.rc > 1
+          changed_when: dotfiles_plan.rc < 2 and (dotfiles_plan.stdout | from_json).changed
 
-- name: Remove the bootstrap dfutil
-  ansible.builtin.file:
-    path: "{{ dfutil_bootstrap_dir.path }}"
-    state: absent
-  when: dfutil_bootstrap_dir.path is defined
+        - name: Show what a real run would change
+          ansible.builtin.debug:
+            msg:
+              tools: "{{ _plan.tools | selectattr('selected') | rejectattr('action', 'in', ['keep', 'error']) | map(attribute='name') | list }}"
+              dotfiles: "{{ _plan.dotfiles | rejectattr('change', 'in', ['unchanged', 'error']) | map(attribute='target') | map('replace', _home, '~') | list }}"
+              problems: "{{ _plan.problems }}"
+          vars:
+            _plan: "{{ dotfiles_plan.stdout | from_json }}"
+            _home: "{{ dotfiles_preview_dir.path | default(dotfiles_home) }}"
+
+        - name: Check that dfutil could plan everything
+          ansible.builtin.assert:
+            that: dotfiles_plan.rc == 0
+            fail_msg: "{{ ['dfutil could not plan these:'] + _tools + _dotfiles }}"
+            quiet: true
+          vars:
+            _plan: "{{ dotfiles_plan.stdout | from_json }}"
+            _tools: "{{ _plan.tools | selectattr('action', 'equalto', 'error') | map(attribute='error') | list }}"
+            _dotfiles: "{{ _plan.dotfiles | selectattr('change', 'equalto', 'error') | map(attribute='detail') | list }}"
+      always:
+        - name: Remove the temporary home
+          ansible.builtin.file:
+            path: "{{ dotfiles_preview_dir.path }}"
+            state: absent
+          changed_when: false
+          when: dotfiles_preview_dir.path is defined
+
+    - name: Install the tools and dotfiles
+      when: not ansible_check_mode
+      block:
+        - name: Check for a dotfiles checkout
+          ansible.builtin.stat:
+            path: "{{ dotfiles_home }}/.dotfiles/.git"
+          register: dotfiles_checkout
+
+        # init refuses to run twice, so it's skipped once host.toml exists. A checkout
+        # left by a run that failed before writing host.toml is reused, because init
+        # also refuses to clone over it.
+        - name: Point dfutil at the dotfiles repo
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - init
+              - --repo
+              - "{{ dotfiles_checkout.stat.exists | ternary(dotfiles_home ~ '/.dotfiles', dotfiles_repo_url) }}"
+              - --preset
+              - "{{ dotfiles_presets | join(',') }}"
+            creates: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+
+        # var set reports a change every time, so a value host.toml already has is left
+        # out. The values are private: no_log keeps them out of the output.
+        - name: Read this host's dfutil configuration
+          ansible.builtin.slurp:
+            src: "{{ dotfiles_home }}/.config/dfutil/host.toml"
+          register: dfutil_host_toml
+          no_log: true
+
+        - name: Set the private variables
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - var
+              - set
+              - "{{ item.name }}"
+              - "{{ item.value }}"
+          loop:
+            - { name: private_domain, value: "{{ dotfiles_private_domain }}" }
+            - { name: private_subnet, value: "{{ dotfiles_private_subnet }}" }
+            - { name: private_username, value: "{{ dotfiles_private_username }}" }
+          when:
+            - item.value | length > 0
+            - (item.name ~ ' = "' ~ item.value ~ '"') not in (dfutil_host_toml.content | b64decode).splitlines()
+          changed_when: true
+          no_log: true
+
+        # update pulls the repo, relinks the dotfiles, and installs the tools whose
+        # pins moved. On a host bootstrapped above it installs everything.
+        - name: Install the tools and deploy the dotfiles
+          ansible.builtin.command:
+            argv:
+              - "{{ dfutil_bin }}"
+              - --json
+              - --yes
+              - update
+          register: dfutil_update
+          # A failed run may print no JSON.
+          changed_when: >-
+            dfutil_update.rc | default(1) == 0
+            and (dfutil_update.stdout | from_json).changed
+  always:
+    - name: Remove the bootstrap dfutil
+      ansible.builtin.file:
+        path: "{{ dfutil_bootstrap_dir.path }}"
+        state: absent
+      check_mode: false
+      when: dfutil_bootstrap_dir.path is defined
