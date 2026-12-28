@@ -1,0 +1,65 @@
+#cloud-config
+# {{ ansible_managed }}
+#
+# Vendor data for clones of the Ubuntu template. Proxmox writes the user-data,
+# whose keys win over the same keys here, so the accounts and SSH keys are left
+# to it and to provision.yml.
+
+package_update: true
+packages:
+  - qemu-guest-agent
+  - git
+  - ansible
+  - python3-jmespath
+  - python3-netaddr
+
+write_files:
+  - path: /root/fleet-provision/vars.json
+    owner: root:root
+    permissions: '0600'
+    content: |
+      {{ {'target': 'ubuntu_docker', 'server_password': '', 'short_name': short_name, 'abbr_name': abbr_name,
+          'location_abbr': location_abbr, 'domain_name': domain_name,
+          'client_account': client_account | default('clientuser'),
+          'dotfiles_private_domain': dotfiles_private_domain | default(domain_name),
+          'dotfiles_private_subnet': dotfiles_private_subnet | default(''),
+          'dotfiles_private_username': dotfiles_private_username | default(client_account | default('clientuser') | lower),
+          'admin_ssh_public_keys': admin_ssh_public_keys,
+          'ansible_ssh_public_keys': ansible_ssh_public_keys,
+          'client_ssh_public_keys': client_ssh_public_keys | default(admin_ssh_public_keys),
+          'ca_certificates': ca_certificates | default([]),
+          'komodo_core_address': komodo_core_address | default(''),
+          'komodo_core_public_key': komodo_core_public_key | default('')}
+         | combine({'DOTFILES': true, 'dotfiles_github_token': pve_cloudinit_github_token}
+                   if pve_cloudinit_github_token else {}) | to_json }}
+  - path: /root/fleet-provision/run.sh
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/bin/bash
+      # Provisions this VM once, on its first boot. The output is in
+      # /var/log/cloud-init-output.log.
+      set -euo pipefail
+      export HOME=/root USER=root ANSIBLE_FORCE_COLOR=0
+      work=/root/fleet-provision
+      trap 'rm -rf "$work"' EXIT
+      cd "$work"
+
+      git clone --depth 1 --branch {{ pve_cloudinit_ansible_branch | quote }} \
+        {{ ('https://github.com/' ~ github_user ~ '/fleet-ansible.git') | quote }} fleet-ansible
+
+      # Ubuntu's ansible package bundles every collection provision.yml uses, so
+      # a first boot does not depend on Ansible Galaxy. ansible.cfg is read from
+      # this folder.
+      cd fleet-ansible
+      ansible-playbook -i hosts.yml -c local provision.yml -e @"$work/vars.json"
+
+runcmd:
+  - systemctl start qemu-guest-agent
+  - /root/fleet-provision/run.sh
+
+# Runs after the script, so an upgraded kernel never interrupts it.
+power_state:
+  mode: reboot
+  message: Rebooting for upgraded packages
+  condition: test -f /var/run/reboot-required

@@ -1,0 +1,68 @@
+#!/bin/bash
+# {{ ansible_managed }}
+#
+# Builds the Ubuntu cloud-init template, replacing the one from the last run.
+set -euo pipefail
+
+# qm is in /usr/sbin, which cron leaves out of PATH.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+VMID={{ pve_template_vmid | quote }}
+NAME={{ ('ubuntu-server-' ~ pve_template_ubuntu_version | replace('.', '')) | quote }}
+VERSION={{ pve_template_ubuntu_version | quote }}
+STORAGE={{ pve_template_storage | quote }}
+IMAGE="ubuntu-$VERSION-server-cloudimg-amd64.img"
+URL={{ ('https://cloud-images.ubuntu.com/releases/' ~ pve_template_ubuntu_release ~ '/release') | quote }}
+
+SSHKeys=$(cat << 'EOF'
+{% for key in admin_ssh_public_keys %}
+{{ key }}
+{% endfor %}
+EOF
+)
+
+# Only ever replace this script's own template, never a VM that has its ID.
+exists=""
+if CONFIG=$(qm config "$VMID" 2> /dev/null); then
+        exists=1
+        if ! grep -qx "name: $NAME" <<< "$CONFIG" || ! grep -qx "template: 1" <<< "$CONFIG"; then
+                echo "VM $VMID exists and is not the template $NAME. Not touching it." >&2
+                exit 1
+        fi
+fi
+
+# Download and check the image first, so a failure leaves the old template.
+WORK=$(mktemp -d /var/tmp/cloud-init-template.XXXXXX)
+building=""
+cleanup () {
+        rm -rf "$WORK"
+        # A half-built VM would block the next run.
+        if [ -n "$building" ]; then qm destroy "$VMID" || true; fi
+}
+trap cleanup EXIT
+cd "$WORK"
+curl -fsSL --remote-name-all "$URL/$IMAGE" "$URL/SHA256SUMS"
+sha256sum --check --strict --ignore-missing SHA256SUMS
+
+# Fails, and stops here, while a linked clone still uses the template.
+if [ -n "$exists" ]; then qm destroy "$VMID"; fi
+
+building=1
+qm create "$VMID" --name "$NAME" --ostype l26 --cpu host \
+        --memory {{ pve_template_memory }} --balloon 1024 --cores {{ pve_template_cores }} --numa 1 \
+        --net0 virtio,bridge={{ pve_template_bridge }}{{ (',tag=' ~ pve_template_vlan) if pve_template_vlan | string | length > 0 else '' }}
+
+# scsi0 is the OS disk and scsi1 holds /var/lib/docker. See the docker role.
+qm set "$VMID" --scsihw virtio-scsi-single \
+        --scsi0 "$STORAGE:0,import-from=$WORK/$IMAGE,discard=on,ssd=1,iothread=1" \
+        --scsi1 "$STORAGE:{{ pve_template_docker_disk_size }},discard=on,ssd=1,iothread=1" \
+        --ide2 "$STORAGE:cloudinit" --boot order=scsi0
+qm resize "$VMID" scsi0 {{ pve_template_root_disk_size }}G
+
+qm set "$VMID" --serial0 socket --vga serial0 --agent enabled=1 --ipconfig0 ip=dhcp \
+        --ciuser root --sshkeys <(echo "$SSHKeys") \
+        --cicustom "vendor=local:snippets/cloudinit-vendor.yml" \
+        --tags "ubuntu,$VERSION,cloudinit"
+
+qm template "$VMID"
+building=""

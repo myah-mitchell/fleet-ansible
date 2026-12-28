@@ -1,4 +1,13 @@
 ---
+# Ubuntu's server images come with ufw. Debian's do not.
+- name: Install UFW
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+    update_cache: false
+  retries: 3
+  delay: 5
+
 - name: Enable firewall
   community.general.ufw:
     state: enabled

@@ -51,6 +51,10 @@ ntp_servers: []
 # roles/users/defaults/main.yml.
 client_account: "clientuser"
 
+# The start of the internal addresses, for dfutil's commit hook in the dotfiles
+# repo. See roles/dotfiles/defaults/main.yml.
+# dotfiles_private_subnet: "192.0.2."
+
 # site.yml: the sub-domain each Komodo Stack's SUB_DOMAIN_NAME gets, with its
 # trailing dot, for example "home.". Komodo's API key and secret are
 # environment variables. See roles/komodo_stacks/defaults/main.yml.

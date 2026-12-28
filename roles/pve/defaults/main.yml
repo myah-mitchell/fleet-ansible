@@ -16,6 +16,39 @@ pve_base_dir: "/etc/pve"
 # is committed there: run nixos-sync.yml and commit what it writes.
 pve_installer_iso_path: "/var/lib/vz/template/iso/fleet-nixos-installer.iso"
 
+# The Ubuntu cloud-init template, for a quick VM outside the NixOS fleet. A
+# clone installs Ansible on its first boot, clones this repo, and runs
+# provision.yml on itself as ubuntu_docker from this repo's hosts.yml. The SSH
+# public keys and the other values private.yml holds are written into its
+# cloud-init file, so it never needs the private repo.
+# Off by default. Turning it off again leaves the template, its script and its
+# weekly cron job on the host.
+pve_ubuntu_template: false
+
+# A GitHub token for clones, which lifts GitHub's cap of 60 API calls an hour.
+# With one set, a clone also installs the client account's dotfiles, which take
+# about 50 calls. Every clone gets a copy that its root can read, so use a token
+# with no access beyond public repos. The role refuses one that can see a
+# private repo. Set github_public_read_token in the private repo's
+# secrets.sops.yaml, or "" here to give clones no token.
+pve_cloudinit_github_token: "{{ github_public_read_token | default('') }}"
+
+# The fleet-ansible branch or tag a clone provisions itself from.
+pve_cloudinit_ansible_branch: "main"
+
+pve_template_ubuntu_version: "26.04"
+pve_template_ubuntu_release: "resolute"
+pve_template_vmid: "{{ pve_template_ubuntu_version | replace('.', '') }}001"
+pve_template_storage: "local-zfs"
+pve_template_bridge: "vmbr0"
+# Empty for an untagged network.
+pve_template_vlan: "7"
+pve_template_cores: 6
+pve_template_memory: 8192
+# In GiB.
+pve_template_root_disk_size: 20
+pve_template_docker_disk_size: 40
+
 pve_enterprise_repo: false
 pve_passthrough: true
 pve_interface_names: []

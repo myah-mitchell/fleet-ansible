@@ -4,5 +4,6 @@
   args:
     apply:
       become: true
-  when: AUTOUPDATE and not PVE
+  # The Proxmox hosts (VE, PBS and PMG) are updated by hand, never unattended.
+  when: AUTOUPDATE | bool and not PVE and not PBS and not PMG
 

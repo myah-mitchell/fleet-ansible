@@ -28,7 +28,7 @@
 
 - name: Configure Unattended Upgrades
   ansible.builtin.copy:
-    src: files/50unattended-upgrades
+    src: "files/50unattended-upgrades{{ '-debian' if ansible_facts.distribution == 'Debian' else '' }}"
     dest: /etc/apt/apt.conf.d/50unattended-upgrades
     owner: root
     group: root

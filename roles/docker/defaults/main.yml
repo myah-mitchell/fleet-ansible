@@ -1,0 +1,87 @@
+---
+#### DOCKER role installs and configures docker
+DOCKER: false
+
+# The network a stack's reverse proxy and its backends share. Compose files
+# declare it as external, so it has to exist before the first deploy.
+docker_proxy_network: proxy
+
+# Which data disks the host carries. Proxmox presents them as scsi1 and scsi2,
+# and the by-id path follows that slot rather than the order the kernel finds
+# the disks in, which /dev/sdb would not.
+#
+# docker_root_disk: scsi1 holds /var/lib/docker, the images and layers. The
+# cloud-init template has this disk. Turn it off on a host without one, and
+# /var/lib/docker stays on the OS disk.
+#
+# docker_persist_disk: scsi2 holds the volumes, the logs and the SSH host keys,
+# so a rebuilt VM can take them over from the VM it replaces. Off by default,
+# and the volumes and logs are then ordinary folders on the OS disk, which go
+# when the VM does. Attach the disk before turning this on.
+#
+# Each disk gets an ext4 filesystem with no partition table and is mounted by
+# label. A disk that already has a filesystem is never reformatted.
+docker_root_disk: true
+docker_root_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+docker_root_label: docker-root
+docker_persist_disk: false
+docker_persist_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi2
+docker_persist_label: persist
+
+# Holds volumes/ and logs/, bind mounted onto the two paths below, and host/,
+# which keeps the host's own secrets out of the per-project folders.
+docker_persist_mount: /srv/persist
+docker_volumes_mount: /opt/docker/volumes
+docker_logs_mount: /opt/docker/logs
+
+# Docker publishes one apt repo per distribution, under its lower-case name,
+# with one suite per release. The suite can trail a new release by weeks. If the
+# install fails for that reason, pin docker_apt_suite to the previous release's
+# codename until it appears.
+docker_apt_distribution: "{{ ansible_facts.distribution | lower }}"
+docker_apt_suite: "{{ ansible_facts.distribution_release }}"
+docker_apt_architecture: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts.architecture] }}"
+
+#### KOMODO periphery agent (requires DOCKER: true)
+KOMODO: false
+
+komodo_root_directory: "/opt/docker"
+
+# PKI auth. Periphery runs in outbound mode - it dials out to Core, so
+# there's no inbound port/UFW rule needed on any host.
+#
+# komodo_core_address: Core's real address, e.g. "https://<km01-ip>:9120"
+# during bootstrap (DNS/Traefik don't exist yet for most of the fleet), or
+# its real hostname once they do.
+komodo_core_address: ""
+
+# Core's own public key - not secret, safe to commit for real once known.
+# Extract it from km01's running Core and commit the real value here - see
+# https://fleet-docs.myah-mitchell.com/fleet-bootstrap/foundation/komodo-setup/#core-key
+komodo_core_public_key: ""
+
+# Lets a new host's Periphery create its own Server in Core on first connect.
+# Never commit a real value: pass it with -e, or hold it as a Semaphore secret.
+# Komodo onboarding keys are not single-use. One key onboards any number of
+# hosts until it expires or is deleted, but only as Server names that do not
+# exist yet, unless the key was created as privileged. Anyone holding it can
+# add a Server under a new name, so give it an expiry, or delete it once the
+# hosts it was for are in.
+komodo_onboarding_key: ""
+
+# The Server resource name/id this Periphery should connect as in Core.
+# Deliberately NOT "{{ short_name }}": that's the organization's short
+# name, constant fleet-wide (same value pve_cluster_clustername,
+# ssh_legal_banner_name, and every pve/pmg/pbs TLS cert's
+# organization_name already key off) - it was never meant to identify
+# one specific host. serverHostname is this repo's own established
+# answer to "this host's real name" (see roles/provision/tasks/main.yml,
+# and every pve/pmg/pbs TLS cert's subject_alt_name) - it falls back to
+# the live ansible_facts.hostname when no inventory host_var pins it.
+komodo_connect_as: "{{ serverHostname|lower }}"
+
+# Periphery's private key, on the persistent disk when the host has one. Left at
+# its own default it would sit in /opt/docker/keys, and a rebuilt VM would have
+# to be onboarded again as a brand-new host. Periphery writes a key here on its
+# first start when there is none.
+komodo_private_key_dir: "{{ docker_persist_mount }}/host/komodo"
